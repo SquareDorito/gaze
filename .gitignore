@@ -1,0 +1,23 @@
+# macOS
+.DS_Store
+*.swp
+*.swo
+
+# Swift / Xcode
+.build/
+.swiftpm/
+Packages/
+DerivedData/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcuserstate
+*.app/
+*.dSYM.zip
+*.dSYM
+
+# Env & local runtime
+.env
+.env.local
+.env.*.local
+node_modules/
+dist/
