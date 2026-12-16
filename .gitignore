@@ -5,6 +5,7 @@
 
 # Swift / Xcode
 .build/
+build/
 .swiftpm/
 Packages/
 DerivedData/
