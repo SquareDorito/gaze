@@ -67,19 +67,36 @@ struct OverlayRootView: View {
                     )
                 }
 
-                if controller.showSpotlight && controller.isTracking && !controller.isCalibrating {
+                if controller.hintsActive {
+                    GazeSpotlightView(
+                        position: controller.hintsAnchorPoint,
+                        radius: controller.spotlightRadius,
+                        faceDetected: true,
+                        hintsActive: true
+                    )
+
+                    ForEach(controller.activeHints) { hint in
+                        HintPillView(hint: hint)
+                    }
+
+                    if !controller.hintsHUDMessage.isEmpty {
+                        Text(controller.hintsHUDMessage)
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .overlay(Capsule().stroke(Color.orange.opacity(0.6), lineWidth: 1))
+                            .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+                            .position(x: geo.size.width * 0.5, y: 56)
+                    }
+                } else if controller.showSpotlight && controller.isTracking && !controller.isCalibrating {
                     GazeSpotlightView(
                         position: controller.gazeScreenPoint,
                         radius: controller.spotlightRadius,
                         faceDetected: controller.faceDetected,
-                        hintsActive: controller.hintsActive
+                        hintsActive: false
                     )
-                }
-
-                if controller.hintsActive {
-                    ForEach(controller.activeHints) { hint in
-                        HintPillView(hint: hint)
-                    }
                 }
 
                 if controller.isCalibrating {

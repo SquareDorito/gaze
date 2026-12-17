@@ -202,9 +202,17 @@ struct GazeMenuPopover: View {
                     Spacer()
                 }
 
-                Text("Hotkeys: Tap Right ⌘ or ⌥G for Hints • Esc to cancel")
+                HStack {
+                    Label(
+                        controller.eventTapActive
+                            ? "Hotkeys: Right ⌘ & ⌥G active"
+                            : "Hotkeys: ⌥G only (grant Accessibility for Right ⌘)",
+                        systemImage: "command"
+                    )
                     .font(.caption2)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(controller.eventTapActive ? .green : .orange)
+                    Spacer()
+                }
             }
 
             Divider()

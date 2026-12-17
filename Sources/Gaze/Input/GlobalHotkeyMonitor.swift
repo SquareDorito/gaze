@@ -1,18 +1,23 @@
 import AppKit
 import ApplicationServices
+import Carbon
 import Foundation
 
-/// Intercepts global hotkeys (Right Command tap or Option+G) to toggle Gaze Hints,
-/// and swallows single-letter home-row keys (`f, d, s, j, k, a`) & Escape while Hints are active.
+/// Global hotkey & hint-key interceptor:
+/// 1. Carbon `RegisterEventHotKey` for `⌥G` (Option+G) — works globally even before Accessibility is granted.
+/// 2. `CGEventTap` (auto-enabled once Accessibility is granted) for:
+///    - Tap `Right ⌘` (or `⌥G`) to toggle Gaze-Filtered Hints
+///    - Swallow single-letter home-row keys (`f, d, s, j, k, a`) and `Esc` while Hints are active.
 final class GlobalHotkeyMonitor {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var localKeyMonitor: Any?
+    private var carbonHotKeyRef: EventHotKeyRef?
+    private var carbonEventHandler: EventHandlerRef?
 
     private var rightCmdDownAlone = false
     private var rightCmdDownTime: CFAbsoluteTime = 0
 
-    /// Evaluated synchronously on the event tap thread; kept simple & lock-free via atomic-style flags.
     var isHintsActive: () -> Bool = { false }
     var isCalibrating: () -> Bool = { false }
 
@@ -37,8 +42,13 @@ final class GlobalHotkeyMonitor {
         eventTap != nil
     }
 
+    var isCarbonHotKeyActive: Bool {
+        carbonHotKeyRef != nil
+    }
+
     func start() {
         stop()
+        installCarbonHotKey()
         installLocalFallbackMonitor()
         installEventTapIfPossible()
     }
@@ -55,6 +65,54 @@ final class GlobalHotkeyMonitor {
         if let localKeyMonitor {
             NSEvent.removeMonitor(localKeyMonitor)
             self.localKeyMonitor = nil
+        }
+        if let hotKey = carbonHotKeyRef {
+            UnregisterEventHotKey(hotKey)
+            carbonHotKeyRef = nil
+        }
+        if let handler = carbonEventHandler {
+            RemoveEventHandler(handler)
+            carbonEventHandler = nil
+        }
+    }
+
+    /// Registers `Option+G` (`⌥G`) via Carbon so it triggers globally even before Accessibility is granted.
+    private func installCarbonHotKey() {
+        var eventSpec = EventTypeSpec(
+            eventClass: OSType(kEventClassKeyboard),
+            eventKind: UInt32(kEventHotKeyPressed)
+        )
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        let status = InstallEventHandler(
+            GetApplicationEventTarget(),
+            { _, _, userData in
+                guard let userData else { return noErr }
+                let monitor = Unmanaged<GlobalHotkeyMonitor>.fromOpaque(userData).takeUnretainedValue()
+                DispatchQueue.main.async {
+                    monitor.onToggleHints?()
+                }
+                return noErr
+            },
+            1,
+            &eventSpec,
+            refcon,
+            &carbonEventHandler
+        )
+        guard status == noErr else { return }
+
+        // Signature 'GAZE' = 0x47415A45
+        let hotKeyID = EventHotKeyID(signature: OSType(0x4741_5A45), id: 1)
+        var ref: EventHotKeyRef?
+        let regStatus = RegisterEventHotKey(
+            UInt32(kVK_ANSI_G),
+            UInt32(optionKey),
+            hotKeyID,
+            GetApplicationEventTarget(),
+            0,
+            &ref
+        )
+        if regStatus == noErr {
+            self.carbonHotKeyRef = ref
         }
     }
 
@@ -126,7 +184,7 @@ final class GlobalHotkeyMonitor {
                 } else if !cmdPressed && rightCmdDownAlone {
                     rightCmdDownAlone = false
                     let held = CFAbsoluteTimeGetCurrent() - rightCmdDownTime
-                    if held < 0.45 {
+                    if held < 0.55 {
                         DispatchQueue.main.async { [weak self] in
                             self?.onToggleHints?()
                         }
@@ -149,7 +207,7 @@ final class GlobalHotkeyMonitor {
                 return nil
             }
 
-            // Option+G toggles hints globally
+            // Option+G handled cleanly here when event tap is live (avoids double-triggering with Carbon)
             let isOptionOnly = flags.contains(.maskAlternate) && !flags.contains(.maskCommand) && !flags.contains(.maskControl)
             if keyCode == Self.gKeyCode && isOptionOnly {
                 DispatchQueue.main.async { [weak self] in

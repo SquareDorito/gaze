@@ -36,9 +36,12 @@ final class GazeController: ObservableObject {
 
     @Published var hintsActive: Bool = false
     @Published var activeHints: [AssignedHint] = []
+    @Published var hintsAnchorPoint: CGPoint = CGPoint(x: 720, y: 450)
+    @Published var hintsHUDMessage: String = ""
 
     @Published var cameraAuthState: CameraAuthState = CameraCapture.authorizationState
     @Published var accessibilityTrusted: Bool = AXTargetScanner.isTrusted
+    @Published var eventTapActive: Bool = false
     @Published var chromeBridgeListening: Bool = false
     @Published var chromeConnectedClients: Int = 0
     @Published var statusBanner: String = "Ready — click Start Tracking"
@@ -64,6 +67,7 @@ final class GazeController: ObservableObject {
     private lazy var overlayController = OverlayWindowController(controller: self)
 
     private var activeElementMap: [String: AXUIElement] = [:]
+    private var permissionTimer: Timer?
     private var calibrationSamples: [CalibrationSample] = []
     private var calibrationStepStartTime: CFAbsoluteTime = 0
     private var currentStepCollectedCount: Int = 0
@@ -81,6 +85,7 @@ final class GazeController: ObservableObject {
         setupChromeBridge()
         setupHotkeys()
         refreshPermissions()
+        startPermissionWatcher()
 
         if let screen = NSScreen.screens.first {
             gazeScreenPoint = CGPoint(x: screen.frame.width * 0.5, y: screen.frame.height * 0.5)
@@ -183,6 +188,7 @@ final class GazeController: ObservableObject {
         refreshPermissions()
         // If tracking isn't running yet, fall back to current mouse position (global top-left) so user can test immediately.
         let anchorPoint: CGPoint = isTracking && faceDetected ? gazeScreenPoint : currentMouseTopLeft()
+        hintsAnchorPoint = anchorPoint
 
         // If Google Chrome is frontmost AND extension is connected, delegate to the <5ms Chrome DOM bridge too
         let frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
@@ -201,14 +207,23 @@ final class GazeController: ObservableObject {
 
         if activeHints.isEmpty {
             if !accessibilityTrusted {
-                statusBanner = "Grant Accessibility permission to discover native clickable targets"
+                let msg = "Accessibility permission needed — click Grant in Gaze menu bar (Esc to dismiss)"
+                statusBanner = msg
+                hintsHUDMessage = msg
             } else if chromeConnectedClients > 0 && frontBundle.hasPrefix("com.google.Chrome") {
-                statusBanner = "Chrome DOM hints active — press F/D/S/J/K/A or Esc"
+                let msg = "Chrome DOM hints active — press F D S J K A or Esc"
+                statusBanner = msg
+                hintsHUDMessage = msg
             } else {
-                statusBanner = "No clickable targets within \(Int(spotlightRadius))pt of gaze"
+                let msg = "No clickable targets within \(Int(spotlightRadius))pt — press Esc or ⌥G"
+                statusBanner = msg
+                hintsHUDMessage = msg
             }
         } else {
-            statusBanner = "\(activeHints.count) hints ready — press F/D/S/J/K/A or Esc"
+            let keys = activeHints.map { $0.key.uppercased() }.joined(separator: " ")
+            let msg = "\(activeHints.count) targets (\(Int(lastScanMs.rounded()))ms) — press \(keys) • Esc to cancel"
+            statusBanner = msg
+            hintsHUDMessage = msg
         }
     }
 
@@ -217,6 +232,7 @@ final class GazeController: ObservableObject {
         hintsActive = false
         activeHints = []
         activeElementMap = [:]
+        hintsHUDMessage = ""
         chromeBridge.broadcastHideHints()
         if !isTracking && !isCalibrating {
             overlayController.hide()
@@ -252,6 +268,24 @@ final class GazeController: ObservableObject {
         accessibilityTrusted = AXTargetScanner.isTrusted
         if accessibilityTrusted && !hotkeyMonitor.isEventTapActive {
             hotkeyMonitor.installEventTapIfPossible()
+        }
+        eventTapActive = hotkeyMonitor.isEventTapActive
+    }
+
+    private func startPermissionWatcher() {
+        permissionTimer?.invalidate()
+        permissionTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                let wasTrusted = self.accessibilityTrusted
+                let wasTap = self.eventTapActive
+                self.refreshPermissions()
+                if !wasTrusted && self.accessibilityTrusted {
+                    self.statusBanner = "Accessibility granted — Right ⌘ and ⌥G hotkeys active!"
+                } else if !wasTap && self.eventTapActive {
+                    self.statusBanner = "Global hotkeys active (Right ⌘ and ⌥G)"
+                }
+            }
         }
     }
 

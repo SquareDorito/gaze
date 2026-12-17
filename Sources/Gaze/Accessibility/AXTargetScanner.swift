@@ -3,8 +3,10 @@ import ApplicationServices
 import Foundation
 import GazeCore
 
-/// Fast spatial macOS Accessibility (`AXUIElement`) scanner using radial hit-testing around the gaze point
-/// plus automatic `AXEnhancedUserInterface` unlock for Chromium / Electron apps.
+/// Fast spatial macOS Accessibility (`AXUIElement`) scanner combining:
+/// 1. Radial hit-testing (`AXUIElementCopyElementAtPosition`) against the frontmost app (never hits Gaze's overlay).
+/// 2. Spatially-pruned tree walk of the focused window to catch elements missed between sample rays.
+/// 3. Automatic `AXEnhancedUserInterface` unlock for Chromium / Electron apps.
 final class AXTargetScanner {
     struct ResolvedTarget {
         let hintTarget: HintTarget
@@ -23,7 +25,6 @@ final class AXTargetScanner {
         kAXTextAreaRole as String,
         "AXSearchField",
         "AXTab",
-        kAXTabGroupRole as String,
         kAXRowRole as String,
         kAXCellRole as String,
         kAXDisclosureTriangleRole as String,
@@ -62,32 +63,28 @@ final class AXTargetScanner {
             return ([], [:], 0)
         }
 
-        // Enable AXEnhancedUserInterface for frontmost Chromium/Electron apps so web DOM elements appear
-        if let frontApp = NSWorkspace.shared.frontmostApplication {
+        let frontApp = NSWorkspace.shared.frontmostApplication
+        let frontAppElement: AXUIElement? = frontApp.map { AXUIElementCreateApplication($0.processIdentifier) }
+
+        if let frontApp, let appElem = frontAppElement {
             let bundleID = frontApp.bundleIdentifier ?? ""
             if Self.chromiumBundlePrefixes.contains(where: { bundleID.hasPrefix($0) }) {
-                let appElem = AXUIElementCreateApplication(frontApp.processIdentifier)
                 AXUIElementSetAttributeValue(appElem, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
             }
         }
 
-        let systemWide = AXUIElementCreateSystemWide()
+        let hitRoot = frontAppElement ?? AXUIElementCreateSystemWide()
         let probePoints = radialProbePoints(center: gazePoint, radius: radius)
 
         var resolvedByKey: [String: ResolvedTarget] = [:]
         var nextIdx = 0
 
-        for pt in probePoints {
-            var hit: AXUIElement?
-            let err = AXUIElementCopyElementAtPosition(systemWide, Float(pt.x), Float(pt.y), &hit)
-            guard err == .success, let rawHit = hit else { continue }
-            guard let actionable = findActionableAncestor(startingAt: rawHit, maxDepth: 6) else { continue }
-            guard let frame = frameOf(actionable), frame.width >= 8, frame.height >= 8 else { continue }
-            // Skip huge window-sized container boxes
-            if frame.width > 700 && frame.height > 400 { continue }
+        func registerIfActionable(_ element: AXUIElement) {
+            guard let frame = frameOf(element), frame.width >= 8, frame.height >= 8 else { return }
+            if frame.width > 700 && frame.height > 400 { return }
 
-            let role = stringAttribute(actionable, kAXRoleAttribute as CFString) ?? "AXElement"
-            let title = bestTitle(for: actionable)
+            let role = stringAttribute(element, kAXRoleAttribute as CFString) ?? "AXElement"
+            let title = bestTitle(for: element)
             let dedupKey = "\(Int(frame.origin.x / 6))_\(Int(frame.origin.y / 6))_\(Int(frame.width / 8))_\(Int(frame.height / 8))"
             if resolvedByKey[dedupKey] == nil {
                 let id = "ax_\(nextIdx)"
@@ -99,7 +96,45 @@ final class AXTargetScanner {
                     frame: frame,
                     source: .accessibility
                 )
-                resolvedByKey[dedupKey] = ResolvedTarget(hintTarget: target, axElement: actionable)
+                resolvedByKey[dedupKey] = ResolvedTarget(hintTarget: target, axElement: element)
+            }
+        }
+
+        // Pass 1: Fast radial hit-testing directly against the frontmost app (falls back to system-wide)
+        let systemWide = AXUIElementCreateSystemWide()
+        for pt in probePoints {
+            var hit: AXUIElement?
+            var err = AXUIElementCopyElementAtPosition(hitRoot, Float(pt.x), Float(pt.y), &hit)
+            if err != .success || hit == nil {
+                err = AXUIElementCopyElementAtPosition(systemWide, Float(pt.x), Float(pt.y), &hit)
+            }
+            guard err == .success, let rawHit = hit else { continue }
+            guard let actionable = findActionableAncestor(startingAt: rawHit, maxDepth: 6) else { continue }
+            registerIfActionable(actionable)
+        }
+
+        // Pass 2: If fewer than maxHints found, do a fast spatially-pruned tree walk of the focused window
+        if resolvedByKey.count < maxHints, let appElem = frontAppElement {
+            var winRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(appElem, kAXFocusedWindowAttribute as CFString, &winRef) == .success,
+               let winVal = winRef, CFGetTypeID(winVal) == AXUIElementGetTypeID() {
+                let focusedWin = unsafeBitCast(winVal, to: AXUIElement.self)
+                let searchRect = CGRect(
+                    x: gazePoint.x - radius,
+                    y: gazePoint.y - radius,
+                    width: radius * 2,
+                    height: radius * 2
+                )
+                var visited = 0
+                walkPrunedTree(
+                    element: focusedWin,
+                    searchRect: searchRect,
+                    depth: 0,
+                    maxDepth: 9,
+                    visited: &visited,
+                    maxNodes: 240,
+                    onMatch: registerIfActionable
+                )
             }
         }
 
@@ -121,6 +156,49 @@ final class AXTargetScanner {
 
         let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
         return (selected, elementMap, elapsedMs)
+    }
+
+    private func walkPrunedTree(
+        element: AXUIElement,
+        searchRect: CGRect,
+        depth: Int,
+        maxDepth: Int,
+        visited: inout Int,
+        maxNodes: Int,
+        onMatch: (AXUIElement) -> Void
+    ) {
+        guard depth <= maxDepth, visited < maxNodes else { return }
+        visited += 1
+
+        if let frame = frameOf(element), frame.width > 0, frame.height > 0 {
+            if !frame.intersects(searchRect) {
+                return
+            }
+        }
+
+        let role = stringAttribute(element, kAXRoleAttribute as CFString) ?? ""
+        if Self.interactiveRoles.contains(role) || supportsPressAction(element) {
+            onMatch(element)
+        }
+
+        var childrenRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+              let children = childrenRef as? [AXUIElement] else {
+            return
+        }
+
+        for child in children {
+            if visited >= maxNodes { break }
+            walkPrunedTree(
+                element: child,
+                searchRect: searchRect,
+                depth: depth + 1,
+                maxDepth: maxDepth,
+                visited: &visited,
+                maxNodes: maxNodes,
+                onMatch: onMatch
+            )
+        }
     }
 
     /// Performs `AXPress` on the element, falling back to a synthetic mouse click at the target's center.
