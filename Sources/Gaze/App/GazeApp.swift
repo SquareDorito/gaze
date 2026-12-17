@@ -98,7 +98,20 @@ struct GazeMenuPopover: View {
             // Visual & Smoothing Controls
             VStack(alignment: .leading, spacing: 8) {
                 Toggle("Translucent Gaze Spotlight", isOn: $controller.showSpotlight)
+                Toggle("Show Center Dot", isOn: $controller.showCenterDot)
                 Toggle("Show 3×2 Zone Grid (Haptic Regions)", isOn: $controller.showZoneGrid)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text("Spotlight Visibility")
+                            .font(.caption)
+                        Spacer()
+                        Text("\(Int(controller.spotlightOpacity * 100))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(.secondary)
+                    }
+                    Slider(value: $controller.spotlightOpacity, in: 0.05...1.0, step: 0.05)
+                }
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {
@@ -114,14 +127,14 @@ struct GazeMenuPopover: View {
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {
-                        Text("One-Euro Responsiveness")
+                        Text("Smoothing (Lower = Smoother)")
                             .font(.caption)
                         Spacer()
-                        Text(String(format: "%.1f Hz", controller.smoothingMinCutoff))
+                        Text(String(format: "%.2f Hz", controller.smoothingMinCutoff))
                             .font(.caption.monospacedDigit())
                             .foregroundColor(.secondary)
                     }
-                    Slider(value: $controller.smoothingMinCutoff, in: 0.4...3.5, step: 0.1)
+                    Slider(value: $controller.smoothingMinCutoff, in: 0.15...2.0, step: 0.05)
                 }
             }
 
@@ -183,6 +196,13 @@ struct GazeMenuPopover: View {
                     if !controller.accessibilityTrusted {
                         Button("Grant") {
                             controller.requestAccessibilityPermission()
+                        }
+                        .font(.caption2)
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+
+                        Button("Restart") {
+                            controller.relaunchApp()
                         }
                         .font(.caption2)
                         .buttonStyle(.bordered)

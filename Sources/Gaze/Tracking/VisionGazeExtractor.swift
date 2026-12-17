@@ -15,6 +15,8 @@ struct VisionGazeFrame {
 final class VisionGazeExtractor {
     private let sequenceHandler = VNSequenceRequestHandler()
     private var frameTimestamps: [TimeInterval] = []
+    private var lastValidLeftIris: CGPoint = .zero
+    private var lastValidRightIris: CGPoint = .zero
 
     func process(pixelBuffer: CVPixelBuffer, timestamp: TimeInterval) -> VisionGazeFrame {
         let start = CFAbsoluteTimeGetCurrent()
@@ -46,8 +48,18 @@ final class VisionGazeExtractor {
     private func extractFeatures(from face: VNFaceObservation, timestamp: TimeInterval) -> GazeFeatureVector? {
         guard let landmarks = face.landmarks else { return nil }
 
-        let leftOffset = normalizedIrisOffset(eye: landmarks.leftEye, pupil: landmarks.leftPupil)
-        let rightOffset = normalizedIrisOffset(eye: landmarks.rightEye, pupil: landmarks.rightPupil)
+        let leftOffset = normalizedIrisOffset(
+            eye: landmarks.leftEye,
+            pupil: landmarks.leftPupil,
+            fallback: lastValidLeftIris
+        )
+        let rightOffset = normalizedIrisOffset(
+            eye: landmarks.rightEye,
+            pupil: landmarks.rightPupil,
+            fallback: lastValidRightIris
+        )
+        lastValidLeftIris = leftOffset
+        lastValidRightIris = rightOffset
 
         // Vision yaw: positive turns user's nose toward image right; because front webcam is mirrored
         // relative to screen coordinates, negate X & yaw so looking right on screen yields +X.
@@ -73,12 +85,14 @@ final class VisionGazeExtractor {
     }
 
     /// Computes pupil center relative to eye contour bounding box, normalized to [-0.5, 0.5].
+    /// Holds the previous offset during blinks (very low eye aspect ratio) to prevent sudden downward spikes.
     private func normalizedIrisOffset(
         eye: VNFaceLandmarkRegion2D?,
-        pupil: VNFaceLandmarkRegion2D?
+        pupil: VNFaceLandmarkRegion2D?,
+        fallback: CGPoint
     ) -> CGPoint {
         guard let eye, let pupil, eye.pointCount >= 4, pupil.pointCount >= 1 else {
-            return .zero
+            return fallback
         }
         let eyePts = eye.normalizedPoints
         let pupilPts = pupil.normalizedPoints
@@ -98,6 +112,11 @@ final class VisionGazeExtractor {
         let width = max(maxX - minX, 1e-4)
         let height = max(maxY - minY, 1e-4)
 
+        // Blink / squint guard: if eyelids are mostly closed, keep prior steady iris reading
+        if (height / width) < 0.14 {
+            return fallback
+        }
+
         var sumX: CGFloat = 0
         var sumY: CGFloat = 0
         for pt in pupilPts {
@@ -107,8 +126,8 @@ final class VisionGazeExtractor {
         let pupilX = sumX / CGFloat(pupilPts.count)
         let pupilY = sumY / CGFloat(pupilPts.count)
 
-        let normX = ((pupilX - minX) / width) - 0.5
-        let normY = ((pupilY - minY) / height) - 0.5
+        let normX = min(max(((pupilX - minX) / width) - 0.5, -0.45), 0.45)
+        let normY = min(max(((pupilY - minY) / height) - 0.5, -0.45), 0.45)
         return CGPoint(x: normX, y: normY)
     }
 

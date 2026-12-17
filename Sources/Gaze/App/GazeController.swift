@@ -16,9 +16,11 @@ final class GazeController: ObservableObject {
     @Published var lastScanMs: Double = 0
 
     @Published var showSpotlight: Bool = true
+    @Published var showCenterDot: Bool = false
+    @Published var spotlightOpacity: Double = 0.25
     @Published var showZoneGrid: Bool = false
     @Published var spotlightRadius: CGFloat = 210
-    @Published var smoothingMinCutoff: Double = 1.2 {
+    @Published var smoothingMinCutoff: Double = 0.45 {
         didSet { filter.minCutoff = smoothingMinCutoff }
     }
     @Published var hapticMode: HapticMode = .directActuator
@@ -59,7 +61,8 @@ final class GazeController: ObservableObject {
     private let camera = CameraCapture()
     private let visionExtractor = VisionGazeExtractor()
     private let calibrator = GazeCalibrator()
-    private let filter = OneEuroFilter2D(minCutoff: 1.2, beta: 0.03)
+    private let filter = OneEuroFilter2D(minCutoff: 0.45, beta: 0.015, dCutoff: 0.8)
+    private var settledNormalizedPoint: CGPoint?
     private let hapticEngine = HapticEngine()
     private let axScanner = AXTargetScanner()
     private let chromeBridge = ChromeBridgeServer()
@@ -113,6 +116,7 @@ final class GazeController: ObservableObject {
             }
 
             self.filter.reset()
+            self.settledNormalizedPoint = nil
             self.currentZone = nil
             self.isTracking = true
             self.statusBanner = self.isCalibrated ? "Tracking active (calibrated)" : "Tracking active — run 5-Point Calibrate for best accuracy"
@@ -291,9 +295,26 @@ final class GazeController: ObservableObject {
 
     func requestAccessibilityPermission() {
         AXTargetScanner.promptForPermission()
+        openAccessibilitySettings()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             self?.refreshPermissions()
         }
+    }
+
+    func openAccessibilitySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func relaunchApp() {
+        let bundlePath = Bundle.main.bundlePath
+        guard bundlePath.hasSuffix(".app") else { return }
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        task.arguments = ["-n", bundlePath]
+        try? task.run()
+        NSApp.terminate(nil)
     }
 
     func testHapticTick() {
@@ -319,17 +340,40 @@ final class GazeController: ObservableObject {
 
         let rawNorm = calibrator.predict(features: features)
         let smoothedNorm = filter.filter(point: rawNorm, timestamp: features.timestamp)
-        gazeNormalized = smoothedNorm
+
+        // Subtle fixation deadband + soft glide so the spotlight rests rock-steady while reading
+        let finalNorm: CGPoint
+        if let prev = settledNormalizedPoint {
+            let delta = hypot(smoothedNorm.x - prev.x, smoothedNorm.y - prev.y)
+            if delta < 0.012 {
+                // Inside fixation deadband: hold steady with a tiny 10% drift so it never locks permanently
+                finalNorm = CGPoint(
+                    x: prev.x + (smoothedNorm.x - prev.x) * 0.10,
+                    y: prev.y + (smoothedNorm.y - prev.y) * 0.10
+                )
+            } else {
+                // Smooth glide proportional to distance (faster on large saccades, velvety on small moves)
+                let blend = min(max(delta * 4.5, 0.22), 0.72)
+                finalNorm = CGPoint(
+                    x: prev.x + (smoothedNorm.x - prev.x) * blend,
+                    y: prev.y + (smoothedNorm.y - prev.y) * blend
+                )
+            }
+        } else {
+            finalNorm = smoothedNorm
+        }
+        settledNormalizedPoint = finalNorm
+        gazeNormalized = finalNorm
 
         let screenSize = NSScreen.screens.first?.frame.size ?? CGSize(width: 1440, height: 900)
         let screenPt = CGPoint(
-            x: smoothedNorm.x * screenSize.width,
-            y: smoothedNorm.y * screenSize.height
+            x: finalNorm.x * screenSize.width,
+            y: finalNorm.y * screenSize.height
         )
         gazeScreenPoint = screenPt
 
         // Haptic tick when gaze transitions across screen regions (M1 tactile region feedback)
-        let nextZone = ScreenZone.from(normalizedPoint: smoothedNorm, columns: 3, rows: 2)
+        let nextZone = ScreenZone.from(normalizedPoint: finalNorm, columns: 3, rows: 2)
         if let prevZone = currentZone, prevZone != nextZone {
             hapticEngine.perform(.zoneCross, mode: hapticMode, pulseKeyboardBacklight: false)
         }

@@ -72,7 +72,9 @@ struct OverlayRootView: View {
                         position: controller.hintsAnchorPoint,
                         radius: controller.spotlightRadius,
                         faceDetected: true,
-                        hintsActive: true
+                        hintsActive: true,
+                        opacityScale: max(controller.spotlightOpacity, 0.55),
+                        showCenterDot: controller.showCenterDot
                     )
 
                     ForEach(controller.activeHints) { hint in
@@ -95,7 +97,9 @@ struct OverlayRootView: View {
                         position: controller.gazeScreenPoint,
                         radius: controller.spotlightRadius,
                         faceDetected: controller.faceDetected,
-                        hintsActive: false
+                        hintsActive: false,
+                        opacityScale: controller.spotlightOpacity,
+                        showCenterDot: controller.showCenterDot
                     )
                 }
 
@@ -122,22 +126,27 @@ private struct GazeSpotlightView: View {
     let radius: CGFloat
     let faceDetected: Bool
     let hintsActive: Bool
+    let opacityScale: Double
+    let showCenterDot: Bool
 
     var body: some View {
         let tint: Color = hintsActive ? .orange : (faceDetected ? .cyan : .gray)
         let diameter = radius * 2.0
+        let fillPeak = (hintsActive ? 0.12 : 0.10) * opacityScale
+        let ringOpacity = (hintsActive ? 0.48 : 0.24) * opacityScale
+        let dotOpacity = (faceDetected ? 0.45 : 0.18) * opacityScale
 
         ZStack {
             Circle()
                 .fill(
                     RadialGradient(
                         gradient: Gradient(colors: [
-                            tint.opacity(hintsActive ? 0.16 : 0.13),
-                            tint.opacity(0.05),
+                            tint.opacity(fillPeak),
+                            tint.opacity(fillPeak * 0.35),
                             tint.opacity(0.0)
                         ]),
                         center: .center,
-                        startRadius: 4,
+                        startRadius: 2,
                         endRadius: radius
                     )
                 )
@@ -145,18 +154,19 @@ private struct GazeSpotlightView: View {
 
             Circle()
                 .strokeBorder(
-                    tint.opacity(hintsActive ? 0.55 : 0.28),
-                    style: StrokeStyle(lineWidth: hintsActive ? 2.0 : 1.25, dash: hintsActive ? [] : [6, 6])
+                    tint.opacity(ringOpacity),
+                    lineWidth: hintsActive ? 1.5 : 1.0
                 )
                 .frame(width: diameter, height: diameter)
 
-            Circle()
-                .fill(tint.opacity(faceDetected ? 0.85 : 0.35))
-                .frame(width: 8, height: 8)
-                .shadow(color: tint.opacity(0.7), radius: 6)
+            if showCenterDot {
+                Circle()
+                    .fill(tint.opacity(dotOpacity))
+                    .frame(width: 5, height: 5)
+            }
         }
         .position(x: position.x, y: position.y)
-        .animation(.interactiveSpring(response: 0.08, dampingFraction: 0.9), value: position)
+        .animation(.easeOut(duration: 0.14), value: position)
     }
 }
 
